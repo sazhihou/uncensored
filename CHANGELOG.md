@@ -3,6 +3,29 @@
 > 本仓库由 [minimax-h3-ascend-uncensored](https://gitcode.com/sazhihou/minimax-h3-ascend-uncensored)
 > （视频版）衍生，聚焦 **MiniMax-H3-Image 文生图**在昇腾 910B 上的部署与实测。
 
+## 2026-11-28 · 新增可选 LLM 对话服务（Qwen3.8，token 鉴权 API）
+
+- **新增 `scripts/deploy_llm_qwen38.sh`**：在昇腾主机（910C 1×128GB 口径，910B 理论可行 ⚠️ 未验证）
+  一键部署 LLM 对话模型，OpenAI 兼容 API + `--api-key` Bearer token 鉴权：
+  - 版本口径对齐 vllm-ascend 官方 Installation 文档 CANN 9.0.0 的验证组合：
+    **vllm 0.30.0 + vllm-ascend 0.30.0 + torch/torch_npu 2.10.0 + NNAL 9.0.0**（Python 3.10~3.12）；
+    与镜像 `cann_9_0_0-py3.11-a3-arm` 匹配，禁止手动混搭版本
+  - 默认模型 `Qwen/Qwen3.8-27B-W8A8`（~28GB，ModelScope 源断点续传；910C 2×64GB TP=2 有公开
+    实测先例）；`LLM_MODEL_ID=Qwen/Qwen3.8-27B` 可切 BF16 全量（~54GB）
+  - **独立 venv `runtime/venv-llm`**：不触碰系统 torch/torch_npu，与 ComfyUI venv（venv045）
+    完全隔离，两服务可并存（NPU 显存不能同时满载，需错峰或下调 utilization）
+  - token 自动生成并落盘 `runtime/llm-api-key.txt`（chmod 600），也可 `LLM_API_KEY` 指定；
+    子命令 `deps / download / serve / status / all`，`BG=1` 后台运行
+  - 安全纪律沿用仓内口径：`LLM_MODEL_ID` 白名单校验（禁 `..` 与特殊字符，路径穿越防护），
+    模型下载走 ModelScope 官方 SDK（无手工拼接 URL），`status` 仅探测本机回环地址
+- **新增 `scripts/test_llm_api.sh`**：冒烟测试（无 token 期待 401 → 带 token 期待 200 →
+  关思考模式真实对话一次，仅访问 127.0.0.1）
+- README 增补「可选：LLM 对话服务」章节（中英文）；MiniMax-H3-Image 本体是图像生成模型，
+  不具备对话/编程能力，本节为互补能力而非出图链路变更
+- ⚠️ **未经真机验证**：版本 pin 与启动参数按 vllm-ascend 官方文档 + 910C 公开实测案例
+  （HiDevLab A3 · Qwen3.8-27B-W8A8 · 2026-11）静态整理，真机验证由所有者完成；`W8A8`
+  权重如报量化不支持，用 `QUANT=none` 重试
+
 ## 2026-11-17 · 统一 v0.45.4 单服务方案
 
 - **部署口径变更**：废弃 "0.32 视频主服务（8188）+ 0.45.4 worktree 副本（8189）" 双服务结构，

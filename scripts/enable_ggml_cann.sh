@@ -122,7 +122,8 @@ patch)
   GG="$STRATA_HOME/engine/third_party/strata-llama/ggml"
 
   fetch_pin
-  SRC="$WORK/llama.cpp/ggml"
+  # 上游 ggml-cann 实现位于 ggml/src/ggml-cann（注意路径层级，勿与 ggml/ 根混淆）
+  SRC="$WORK/llama.cpp/ggml/src"
   [ -d "$SRC/ggml-cann" ] || { echo "!! 上游检出中无 ggml/src/ggml-cann（pin 不对？）"; exit 1; }
 
   echo "… 恢复 ggml/src/ggml-cann/ 实现（来自 pin）"

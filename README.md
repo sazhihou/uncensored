@@ -34,6 +34,7 @@
 - [模型清单](#模型清单)
 - [两大兼容性坑与修复](#两大兼容性坑与修复)
 - [工作流（文生图 / 图生视频 / 链式）](#工作流文生图--图生视频--链式)
+- [可选：LLM 对话服务（Qwen3.8，token 鉴权 API）](#可选llm-对话服务qwen38token-鉴权-api)
 - [常见问题](#常见问题)
 
 ---
@@ -375,6 +376,40 @@ API 格式（`*_api.json`）本质是给 `/prompt` 接口用的，浏览器打�
 4. 图片与视频**同 seed 同图**：`noise_seed=42` 且 fixed，开视频模块重跑时首帧与上次完全一致；
    想换首帧来源，把 `MiniMaxH3ImageToVideo` 的 `first_frame` 改接 `LoadImage` 即可
 
+## 可选：LLM 对话服务（Qwen3.8，token 鉴权 API）
+
+ComfyUI 出图链路之外，可在同一台昇腾主机上部署 **LLM 对话模型**（能处理编程问题——
+MiniMax-H3-Image 是图像生成模型，不具备对话/写代码能力，两者互补）：
+
+| 项 | 口径 |
+|---|---|
+| 模型 | `Qwen/Qwen3.8-27B-W8A8`（~28GB，ModelScope 源；备选 BF16 全量 ~54GB） |
+| 框架 | vLLM 0.30.0 + vllm-ascend 0.30.0（对应 CANN 9.0.0 / torch 2.10.0 / NNAL 9.0.0，py3.11） |
+| 硬件 | 910C 1×128GB（davinci0/1，TP=2 自适应）；910B 同脚本理论可行，未验证 |
+| 服务 | OpenAI 兼容 `/v1/chat/completions`，端口 8000，**`--api-key` Bearer token 鉴权**（自动生成落盘 `runtime/llm-api-key.txt`，600 权限） |
+| 隔离 | 独立 venv `runtime/venv-llm`，不动系统 torch/torch_npu，也不依赖 ComfyUI venv |
+| 显存 | 默认按独占 NPU 设计；与 ComfyUI 同时满载不可行，需错峰或各自下调 utilization |
+
+```bash
+bash scripts/deploy_llm_qwen38.sh deps       # 环境自查 + venv + 精确 pin
+bash scripts/deploy_llm_qwen38.sh download   # 模型权重（~28GB，ModelScope 断点续传）
+BG=1 bash scripts/deploy_llm_qwen38.sh serve # 启动 API（nohup 后台；token 自动生成）
+bash scripts/deploy_llm_qwen38.sh status     # 探活
+bash scripts/test_llm_api.sh                 # 冒烟：401 无 token ✓ → 200 带 token ✓ → 真实对话
+```
+
+调用示例（任何 OpenAI 兼容客户端均可）：
+
+```bash
+curl http://<主机IP>:8000/v1/chat/completions \
+  -H "Authorization: Bearer $(cat /mnt/workspace/runtime/llm-api-key.txt)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"Qwen/Qwen3.8-27B-W8A8","messages":[{"role":"user","content":"写一个 bash 断点续传函数"}],"chat_template_kwargs":{"enable_thinking":false}}'
+```
+
+细节与可调项见脚本文件头注释；`Qwen3.8-27B` 编程能力为官方报告值
+（LiveCodeBench v6 90.3 / SWE-bench Pro 61.7），本仓库未做独立评测。
+
 ## 常见问题
 
 **Q：为什么从 "副本共存" 改成统一升级？**
@@ -517,3 +552,16 @@ Two Ascend-specific pitfalls are documented and auto-patched: text-encoder weigh
 the official Comfy-Org build (layer_conf JSON compatibility), and a `cast_weight` device
 guard is required because torch_npu hijacks `nn.Module.to()` and calls the hook with a
 `torch.device`. See the Chinese sections above for details.
+
+### Optional: LLM chat service (Qwen3.8, token-authenticated API)
+
+The same Ascend host can also serve an **LLM chat model** (capable of coding — MiniMax-H3-Image
+itself is an image-generation model and cannot chat). `scripts/deploy_llm_qwen38.sh` deploys
+`Qwen/Qwen3.8-27B-W8A8` (~28GB, ModelScope) via **vLLM 0.30.0 + vllm-ascend 0.30.0** (the verified
+combination for CANN 9.0.0 / torch 2.10.0 / NNAL 9.0.0), in an isolated venv that never touches the
+system torch/torch_npu. The service exposes an OpenAI-compatible API on port 8000 with
+**`--api-key` Bearer-token authentication** (auto-generated, stored at `runtime/llm-api-key.txt`,
+mode 600). `scripts/test_llm_api.sh` smoke-tests 401-without-token / 200-with-token plus one real
+completion. NPU memory is budgeted for exclusive use — co-running with ComfyUI at full load is not
+supported without lowering `gpu-memory-utilization` on both sides. Not yet verified on real
+hardware; see the Chinese section above for details.
