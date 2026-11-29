@@ -3,6 +3,40 @@
 > 本仓库由 [minimax-h3-ascend-uncensored](https://gitcode.com/sazhihou/minimax-h3-ascend-uncensored)
 > （视频版）衍生，聚焦 **MiniMax-H3-Image 文生图**在昇腾 910B 上的部署与实测。
 
+## 2026-11-29 · 修复 LLM 部署 aarch64 依赖编译失败（坑 11 / 坑 12）
+
+- 真机反馈：`deps` 阶段 `pip install vllm==0.30.0` 报 `Failed building wheel for
+  z3-solver`（`Failed to build 'tilelang' when installing build dependencies`）
+- **根因**：vllm 0.30.0 硬依赖 `tilelang==0.1.12`（要求 `z3-solver>=4.13,<4.15.5`），
+  pip 解析到的 z3 版本 aarch64 wheel 仅 `manylinux_2_38` 标签，glibc 2.35 主机拒收 →
+  回退源码编译 → 编译失败。详见 `docs/踩坑记录-image.md` 坑 11
+- **修复**：`deploy_llm_qwen38.sh deps` 在装 vllm 前预装既有 aarch64 wheel 的精确 pin
+  （`z3-solver==4.13.0.0` + `tilelang==0.1.12`，`--only-binary=:all:` 强制禁源码构建），
+  解析器直接命中不再触发编译。z3 选 4.13.0.0 而非 4.14.0.0：清华镜像只同步到
+  4.13.0.0（真机实测），且其 manylinux2014_aarch64 wheel（glibc≥2.17）全兼容
+- 依赖认知同步：PyPI vllm wheel 面向 CUDA（钉 torch==2.13.0）；装 vllm-ascend 时
+  torch 降回 2.10.0.postX 的 pip check 冲突告警属预期（910C 实测先例口径）
+- ⚠️ 修复未真机复验：请重跑 `bash scripts/deploy_llm_qwen38.sh deps`，若还有其它包
+  回退源码编译，把首个报错发回
+
+### 2026-11-29 续 · 坑 12：改用「vllm --no-deps + vllm-ascend 供 torch」的最终解法
+
+- **新证据**：阿里/腾讯/华为/官方源**都有** tilelang 0.1.12 的 aarch64 wheel，
+  只有清华源滞后；pip 只列出 `0.1.6.post2, 0.1.7`（manylinux_2_27/2_28 标签）→
+  **主机 glibc < 2.34**，manylinux_2_34 的 wheel 被 pip 判为不兼容过滤。
+  逐个补 wheel 无解（vllm 0.30.0 的 75 项硬依赖里 tilelang / humming-kernels[cu13] /
+  zentorch / quack-kernels / tokenspeed-mla / nvidia-cutlass-dsl 全是 CUDA 专属）
+- **最终解法**：`deploy_llm_qwen38.sh deps` 改为
+  ① `pip install --no-deps vllm==0.30.0`（只装本体，绕开整条 CUDA 依赖链）
+  ② `pip install vllm-ascend==0.30.0`（自带 torch==2.10.0 + torch-npu==2.10.0.post7
+     + transformers==5.14.1，正配 CANN 9.0.0 主机，且它自己不依赖 tilelang）
+  ③ 按 vllm 自身元数据补齐其余硬依赖，自动剔除 torch 家族 / tilelang / CUDA 专属项
+     （tilelang 在 vllm 内有 has_tilelang() 守卫，缺失不影响常规推理），
+     补齐先 `--only-binary=:all:` 快速失败暴露缺 wheel 的包，再退回允许源码构建
+- **备选方案**（写入文档）：官方 Docker 镜像 `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3`
+  （Atlas A3 专用、依赖全预装），docker 可用时最省事
+- 详见 `docs/踩坑记录-image.md` 坑 11 / 坑 12
+
 ## 2026-11-28 · 新增可选 LLM 对话服务（Qwen3.8，token 鉴权 API）
 
 - **新增 `scripts/deploy_llm_qwen38.sh`**：在昇腾主机（910C 1×128GB 口径，910B 理论可行 ⚠️ 未验证）

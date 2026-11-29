@@ -52,7 +52,17 @@ LOG_FILE="$RUNTIME/llm.log"
 
 VLLM_VER="0.30.0"
 VLLM_ASCEND_VER="0.30.0"
+# 坑 11/12：vllm 0.30.0 的 PyPI wheel 面向 CUDA 构建，硬依赖 tilelang==0.1.12
+# （连带 z3-solver，aarch64 wheel 标签 manylinux_2_34/2_38 与主机 glibc 常不匹配，
+#  回退源码编译直接失败）+ 一串 CUDA 专属包（humming-kernels[cu13] / zentorch /
+#  quack-kernels / tokenspeed-mla / nvidia-cutlass-dsl …）。aarch64 上逐个补 wheel
+#  是无底洞（镜像同步还各滞后不同版本）。
+# 解法（脚本已固化）：**vllm 用 --no-deps 只装本体**，torch 家族交给 vllm-ascend
+# （vllm-ascend 0.30.0 钉 torch==2.10.0 + torch-npu==2.10.0.post7 + transformers==5.14.1，
+#  正配 CANN 9.0.0 主机），tilelang/CUDA 专属项按 vllm 自身元数据剔除——vllm 里所有
+#  tilelang 用法都有 has_tilelang() 守卫（MHC 算子 / DeepSeek-V4 路径），缺失不影响常规推理。
 PIP_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
+PIP_INDEX_FALLBACK="https://mirrors.aliyun.com/pypi/simple/"
 ASCEND_PYPI="https://mirrors.huaweicloud.com/ascend/repos/pypi/"
 
 MODEL_ID="${LLM_MODEL_ID:-Qwen/Qwen3.8-27B-W8A8}"
@@ -122,10 +132,54 @@ do_deps() {
     [ -d "$VENV_DIR" ] || python3 -m venv "$VENV_DIR"
     "$VENV_DIR/bin/pip" install --upgrade pip
     "$VENV_DIR/bin/pip" config set global.index-url "$PIP_INDEX"
-    # 顺序按官方文档：先 vllm（自动带上 torch 2.10.0 CPU 版），再 vllm-ascend
-    # （从昇腾 PyPI 源自动安装匹配的 torch-npu 2.10.0.postX）；最后 modelscope 用于下载
-    "$VENV_DIR/bin/pip" install "vllm==${VLLM_VER}"
-    "$VENV_DIR/bin/pip" install --extra-index-url "$ASCEND_PYPI" "vllm-ascend==${VLLM_ASCEND_VER}"
+    # ① vllm 本体只装本体（--no-deps）：避开 tilelang/z3-solver 源码编译陷阱与
+    #    一串 CUDA 专属硬依赖（坑 11/12）
+    echo "… 安装 vllm==${VLLM_VER}（--no-deps，跳过 tilelang / CUDA 系依赖）"
+    "$VENV_DIR/bin/pip" install --no-deps "vllm==${VLLM_VER}"
+    # ② vllm-ascend：自带 torch==2.10.0 + torch-npu==2.10.0.post7 + transformers==5.14.1
+    #    （正配 CANN 9.0.0 主机；torch-npu 2.10.0.post7 有 manylinux_2_28_aarch64 wheel）
+    echo "… 安装 vllm-ascend==${VLLM_ASCEND_VER}（含 torch / torch-npu 精确 pin）"
+    "$VENV_DIR/bin/pip" install "vllm-ascend==${VLLM_ASCEND_VER}" \
+        || "$VENV_DIR/bin/pip" install --extra-index-url "$ASCEND_PYPI" "vllm-ascend==${VLLM_ASCEND_VER}"
+    # ③ 按 vllm 自身元数据补齐其余硬依赖，剔除 torch 家族与 CUDA 专属项
+    #    （tilelang 在 vllm 内有 has_tilelang() 守卫，缺失不影响常规推理）
+    echo "… 补齐 vllm 其余硬依赖（自动剔除 torch 家族 / tilelang / CUDA 专属）"
+    "$VENV_DIR/bin/python" - "$VENV_DIR/bin/pip" <<'PYDEPS'
+import importlib.metadata as md
+import re
+import subprocess
+import sys
+
+SKIP = (
+    "torch", "torchvision", "torchaudio", "torchcodec",   # 由 vllm-ascend 提供
+    "tilelang",                                          # CUDA 专属，vllm 内有守卫
+    "nvidia-", "flashinfer", "humming-kernels", "zentorch",
+    "quack-kernels", "tokenspeed-mla", "b12x", "helion",
+    "nvtx", "instanttensor",
+)
+
+reqs = md.requires("vllm") or []
+keep = []
+for r in reqs:
+    if "extra ==" in r:            # extras 默认可不装
+        continue
+    name = re.split(r"[<>=!~;\[ ]", r)[0].strip().lower()
+    if name.startswith(SKIP):
+        continue
+    keep.append(r)
+
+print(f"需补齐 {len(keep)} 个依赖")
+if not keep:
+    sys.exit(0)
+
+pip = sys.argv[1]
+# 先强制只用二进制 wheel：失败会立刻报出是哪个包没有 aarch64 wheel，
+# 避免陷入长时间的 Rust/C++ 源码编译（真机 2026-11-29 的教训）
+res = subprocess.run([pip, "install", "--only-binary=:all:", *keep])
+if res.returncode != 0:
+    print("!! 有包缺少可用的 aarch64 wheel（或镜像未同步），再试允许源码构建…")
+    subprocess.check_call([pip, "install", *keep])
+PYDEPS
     "$VENV_DIR/bin/pip" install "modelscope"
     "$VENV_DIR/bin/python" - <<'PYVER'
 import vllm

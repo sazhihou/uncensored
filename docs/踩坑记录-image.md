@@ -141,6 +141,56 @@
 - **连带**：bf16 切换与坑 9 的三连诊断被此坑污染（30 步本身就会糊），待 6 步口径下
   重新做 int8/bf16 与分辨率对比。
 
+## 坑 11：vllm 依赖链在 aarch64 上回退源码编译 → z3-solver 编译失败
+
+- **现象**：`pip install vllm==0.30.0`（LLM 部署脚本 `deploy_llm_qwen38.sh deps`）报
+  `ERROR: Failed building wheel for z3-solver` → `failed-wheel-build-for-install` →
+  `Failed to build 'tilelang' when installing build dependencies for tilelang`。
+- **根因**：vllm 0.30.0 把 `tilelang==0.1.12` 写成硬依赖，tilelang 要求
+  `z3-solver>=4.13.0,<4.15.5`。pip 解析到范围内的较新 z3 版本，其 aarch64 wheel
+  仅打 `manylinux_2_38` 标签（glibc ≥ 2.38 才收）——Ubuntu 22.04（glibc 2.35）等
+  常见主机拒收 → 回退 sdist 源码编译 → z3 编译失败（同样模式在 910B3 vLLM-Ascend
+  0.23.0 实测文中已被记录：PyPI aarch64 轮子标签 manylinux_2_34/2_38 与主机 glibc
+  不匹配是昇腾 ARM 环境安装失败的常见根源）。
+- **解法**：预装**既有 aarch64 wheel 且标签兼容**的精确版本，让解析器直接命中、
+  跳过源码构建：`pip install --only-binary=:all: "z3-solver==4.13.0.0"
+  "tilelang==0.1.12"`，再正常安装 vllm / vllm-ascend（脚本已固化此顺序）。
+  版本选择注意：4.14.0.0 的 wheel 标签是 manylinux_2_34（glibc≥2.34）也可用，但
+  **清华镜像 z3-solver 只同步到 4.13.0.0**（真机 2026-11-29 实测，报
+  `No matching distribution`）；4.13.0.0 是 manylinux2014_aarch64（glibc≥2.17
+  全兼容）且满足 tilelang 约束，任何源都能装，故脚本 pin 4.13.0.0。
+  **镜像滞后第二段**：清华源 tilelang 只有 0.1.6.post2/0.1.7（vllm 钉死
+  `tilelang==0.1.12` 不能降级替代）→ 脚本对这两个 pin 采用"清华失败 → 阿里源
+  （全量同步）重装"的自动回退（`-i https://mirrors.aliyun.com/pypi/simple/`）。
+- **连带认知**：PyPI 的 vllm wheel 面向 CUDA 构建——钉死 `torch==2.13.0`，硬依赖
+  tilelang，附带 nvidia-cutlass-dsl 等一串 CUDA 包。装 `vllm-ascend` 时 torch 被
+  降回 2.10.0.postX 属预期，pip check 的冲突告警可容忍（910C 公开实测即此口径）；
+  flashinfer-python 0.6.18.post1 是 `py3-none-any` 纯 Python wheel，aarch64 可直装。
+- **待复验**：真机 `deps` 全量跑通 + `vllm serve` 启动（本轮仅静态修复，未上真机）。
+
+## 坑 12：vllm 的 PyPI wheel 面向 CUDA → aarch64 上 tilelang/CUDA 系依赖装不动
+
+- **现象**（真机 2026-11-29，坑 11 续）：改用阿里/腾讯源仍报
+  `No matching distribution found for tilelang==0.1.12 (from versions: 0.1.6.post2, 0.1.7)`。
+  探针结果：清华源只有 0.1.6/0.1.7，但**阿里/腾讯/华为/官方源其实都有 0.1.12**——
+  pip 只列出 0.1.6.post2 / 0.1.7 这两个 manylinux_2_27/2_28 标签版本，说明
+  **主机 glibc < 2.34**，pip 把 manylinux_2_34 的 wheel 全部判为不兼容过滤掉了。
+- **根因（更深一层）**：vllm 0.30.0 的 PyPI wheel 是 CUDA 构建，硬依赖 75 项，其中
+  `tilelang==0.1.12`、`humming-kernels[cu13]`、`zentorch`、`quack-kernels`、
+  `tokenspeed-mla`、`nvidia-cutlass-dsl[cu13]` 等一串 CUDA/新平台专属包，
+  连带 z3-solver 源码编译；在 aarch64 + 旧 glibc 主机上逐个补 wheel 是无底洞
+  （且各镜像同步进度不一：清华源 tilelang 落后、z3 只到 4.13.0.0）。
+- **解法**：**vllm 用 `--no-deps` 只装本体**，torch 家族交给 vllm-ascend
+  （vllm-ascend 0.30.0 钉 `torch==2.10.0` + `torch-npu==2.10.0.post7` +
+  `transformers==5.14.1`，正配 CANN 9.0.0 主机，且**它自己不依赖 tilelang**），
+  其余硬依赖按 vllm 自身元数据补齐并剔除 torch 家族/tilelang/CUDA 专属项；
+  tilelang 在 vllm 内所有用法都有 `has_tilelang()` 守卫（MHC 算子 / DeepSeek-V4
+  路径），缺失不影响常规推理。补齐时先 `--only-binary=:all:` 快速失败暴露
+  缺 wheel 的包，再退回允许源码构建，避免长时间 Rust/C++ 编译。
+- **备选**：官方 Docker 镜像 `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3`（Atlas A3
+  专用，依赖全预装），docker 可用时最省事；注意 quay.io 在国内可达性需实测。
+- **待复验**：真机 `deps` 全量跑通 + `vllm serve` 启动（本轮仍为静态修复）。
+
 ## 环境速查
 
 - CANN / torch_npu / Python 版本快照见 `docs/ENVIRONMENT-910B.txt`。
