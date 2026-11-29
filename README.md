@@ -383,19 +383,39 @@ MiniMax-H3-Image 是图像生成模型，不具备对话/写代码能力，两�
 
 | 项 | 口径 |
 |---|---|
-| 模型 | `Qwen/Qwen3.8-27B-W8A8`（~28GB，ModelScope 源；备选 BF16 全量 ~54GB） |
-| 框架 | vLLM 0.30.0 + vllm-ascend 0.30.0（对应 CANN 9.0.0 / torch 2.10.0 / NNAL 9.0.0，py3.11） |
+| 模型 | `labelnet/Qwen3.8-27B-W8A8`（~36.4GB，ModelScope 源，昇腾 msmodelslim W8A8 层级分片；备选 BF16 全量 `Qwen/Qwen3.8-27B` ~54GB） |
+| 框架 | **官方 Docker 镜像** `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3`（A3=910C，依赖全预装）；也可选 `v0.30.0-a3`（稳定版）/ `qwen3.8-a3`（模型专用）|
 | 硬件 | 910C 1×128GB（davinci0/1，TP=2 自适应）；910B 同脚本理论可行，未验证 |
 | 服务 | OpenAI 兼容 `/v1/chat/completions`，端口 8000，**`--api-key` Bearer token 鉴权**（自动生成落盘 `runtime/llm-api-key.txt`，600 权限） |
-| 隔离 | 独立 venv `runtime/venv-llm`，不动系统 torch/torch_npu，也不依赖 ComfyUI venv |
+| 隔离 | 容器内运行，与 ComfyUI（宿主 8188）完全隔离；模型目录以卷方式挂进容器 |
 | 显存 | 默认按独占 NPU 设计；与 ComfyUI 同时满载不可行，需错峰或各自下调 utilization |
 
+**推荐路径：Docker（避开 aarch64 上 PyPI 依赖地狱）**
+
 ```bash
-bash scripts/deploy_llm_qwen38.sh deps       # 环境自查 + venv + 精确 pin
-bash scripts/deploy_llm_qwen38.sh download   # 模型权重（~28GB，ModelScope 断点续传）
+# ① 宿主机下模型权重（vllm 的 modelscope SDK 已在宿主 venv 装好）
+modelscope download --model labelnet/Qwen3.8-27B-W8A8 \
+  --local_dir /mnt/workspace/models/llm/Qwen3.8-27B-W8A8
+
+# ② 拉官方 A3 镜像（直连失败自动回退 m.daocloud.io 代理镜像）
+bash scripts/deploy_llm_docker.sh pull
+
+# ③ 启动 API 服务（后台容器，token 自动生成）
+bash scripts/deploy_llm_docker.sh run
+bash scripts/deploy_llm_docker.sh status     # 探活
+bash scripts/deploy_llm_docker.sh logs      # 看加载日志
+bash scripts/test_llm_api.sh                 # 冒烟：401 无 token ✓ → 200 带 token ✓ → 真实对话
+bash scripts/deploy_llm_docker.sh stop      # 停止
+```
+
+**备选路径：宿主 venv + pip**（aarch64 上依赖链很难装，见坑 11/12）
+
+```bash
+bash scripts/deploy_llm_qwen38.sh deps       # 环境自查 + venv + 精确 pin（vllm --no-deps）
+bash scripts/deploy_llm_qwen38.sh download   # 模型权重（~36GB，ModelScope 断点续传）
 BG=1 bash scripts/deploy_llm_qwen38.sh serve # 启动 API（nohup 后台；token 自动生成）
 bash scripts/deploy_llm_qwen38.sh status     # 探活
-bash scripts/test_llm_api.sh                 # 冒烟：401 无 token ✓ → 200 带 token ✓ → 真实对话
+bash scripts/test_llm_api.sh                 # 冒烟测试
 ```
 
 调用示例（任何 OpenAI 兼容客户端均可）：
@@ -404,7 +424,7 @@ bash scripts/test_llm_api.sh                 # 冒烟：401 无 token ✓ → 20
 curl http://<主机IP>:8000/v1/chat/completions \
   -H "Authorization: Bearer $(cat /mnt/workspace/runtime/llm-api-key.txt)" \
   -H "Content-Type: application/json" \
-  -d '{"model":"Qwen/Qwen3.8-27B-W8A8","messages":[{"role":"user","content":"写一个 bash 断点续传函数"}],"chat_template_kwargs":{"enable_thinking":false}}'
+  -d '{"model":"labelnet/Qwen3.8-27B-W8A8","messages":[{"role":"user","content":"写一个 bash 断点续传函数"}],"chat_template_kwargs":{"enable_thinking":false}}'
 ```
 
 细节与可调项见脚本文件头注释；`Qwen3.8-27B` 编程能力为官方报告值
@@ -557,7 +577,7 @@ guard is required because torch_npu hijacks `nn.Module.to()` and calls the hook 
 
 The same Ascend host can also serve an **LLM chat model** (capable of coding — MiniMax-H3-Image
 itself is an image-generation model and cannot chat). `scripts/deploy_llm_qwen38.sh` deploys
-`Qwen/Qwen3.8-27B-W8A8` (~28GB, ModelScope) via **vLLM 0.30.0 + vllm-ascend 0.30.0** (the verified
+`labelnet/Qwen3.8-27B-W8A8` (~36.4GB, ModelScope) via the **official Ascend Docker image** `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3` (Atlas A3 = 910C; all dependencies preinstalled — the recommended path on aarch64, where the PyPI dependency chain for vLLM is painful: tilelang/z3-solver source builds, CUDA-only hard deps, lagging mirrors — see 踩坑记录-image.md 坑 11/12/13). The host-venv fallback uses **vLLM 0.30.0 + vllm-ascend 0.30.0** (the verified
 combination for CANN 9.0.0 / torch 2.10.0 / NNAL 9.0.0), in an isolated venv that never touches the
 system torch/torch_npu. The service exposes an OpenAI-compatible API on port 8000 with
 **`--api-key` Bearer-token authentication** (auto-generated, stored at `runtime/llm-api-key.txt`,

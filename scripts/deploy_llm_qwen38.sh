@@ -10,21 +10,24 @@
 #   Python >= 3.10, < 3.13（镜像 py3.11 满足）
 #
 # 模型口径（默认 W8A8 量化版，910C 2×64GB TP=2 有公开实测先例）：
-#   Qwen/Qwen3.8-27B-W8A8    权重 ~28 GiB（ModelScope 源，断点续传）
+#   labelnet/Qwen3.8-27B-W8A8   权重 ~36.4 GiB（ModelScope 源，断点续传）
+#   （昇腾 msmodelslim W8A8 层级分片格式，含 llmc_qconfig.yaml，
+#     需 vllm serve --quantization ascend 加载）
 #   备选 LLM_MODEL_ID=Qwen/Qwen3.8-27B（BF16 ~54 GiB，同源可下，TP=2 直载）
 #   Qwen3.8-27B 为 27B 稠密多模态模型（LiveCodeBench v6 90.3 / SWE-bench Pro 61.7，
 #   官方报告值），可处理编程问题；默认开启思考模式，可按请求关闭。
 #
 # 用法:
 #   bash scripts/deploy_llm_qwen38.sh deps       # ① 环境自查 + venv + 精确 pin 依赖
-#   bash scripts/deploy_llm_qwen38.sh download   # ② 下载模型权重（~28GB，断点续传）
+#   bash scripts/deploy_llm_qwen38.sh download   # ② 下载模型权重（~36GB，断点续传）
 #   bash scripts/deploy_llm_qwen38.sh serve      # ③ 启动 OpenAI 兼容 API（前台，token 鉴权）
 #   BG=1 bash scripts/deploy_llm_qwen38.sh serve # ③ 后台启动（nohup，日志落 runtime）
 #   bash scripts/deploy_llm_qwen38.sh all        # ①→②→③ 一条龙
 #   bash scripts/deploy_llm_qwen38.sh status     # 查看服务状态（/v1/models 探活）
 #
 # 常用环境变量:
-#   LLM_MODEL_ID   模型仓 ID（默认 Qwen/Qwen3.8-27B-W8A8；仅允许字母数字 ./_-，禁 ..）
+#   LLM_MODEL_ID   模型仓 ID（默认 labelnet/Qwen3.8-27B-W8A8；仅允许字母数字 ./_-，禁 ..）
+#                   BF16 全量备选：LLM_MODEL_ID=Qwen/Qwen3.8-27B（~54GB，不加 --quantization）
 #   LLM_PORT       API 端口（默认 8000）
 #   LLM_API_KEY    手动指定鉴权 token；不设则自动生成并落盘 runtime/llm-api-key.txt（600）
 #   LLM_TP         tensor-parallel 度（默认按 davinci 设备数自适应，910C=2）
@@ -33,7 +36,7 @@
 #   BG             serve 时是否后台运行（默认 0 前台）
 #
 # 显存预算（910C 1×128GB，呈现 davinci0/1 双 64GB）:
-#   W8A8 权重 ~28GB + KV cache（32K 上下文 × 32 并发预算）→ gpu-memory-utilization 0.90，
+#   W8A8 权重 ~36GB + KV cache（32K 上下文 × 32 并发预算）→ gpu-memory-utilization 0.90，
 #   与 ComfyUI 文生图（DiT 40GB + TE 25GB）**不可同时满载**；同机双服务请下调
 #   LLM_TP=1（单芯 64GB 装不下 W8A8 全量 + KV，仅 BF16 也不行）——实际上两服务同时
 #   跑大模型需要按 0.45 左右的 utilization 各自限流，或错峰使用。默认按独占 NPU 设计。
@@ -65,7 +68,7 @@ PIP_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
 PIP_INDEX_FALLBACK="https://mirrors.aliyun.com/pypi/simple/"
 ASCEND_PYPI="https://mirrors.huaweicloud.com/ascend/repos/pypi/"
 
-MODEL_ID="${LLM_MODEL_ID:-Qwen/Qwen3.8-27B-W8A8}"
+MODEL_ID="${LLM_MODEL_ID:-labelnet/Qwen3.8-27B-W8A8}"
 PORT="${LLM_PORT:-8000}"
 BG="${BG:-0}"
 QUANT="${QUANT:-ascend}"
@@ -120,8 +123,11 @@ do_deps() {
         exit 1
     fi
 
-    local need_gb=35   # W8A8 ~28GB，留余量
-    if [ "$MODEL_ID" != "Qwen/Qwen3.8-27B-W8A8" ]; then need_gb=70; fi
+    local need_gb=45   # W8A8 实际 36.4GB，留余量
+    case "$MODEL_ID" in
+        *W8A8*) need_gb=45 ;;
+        *) need_gb=70 ;;   # BF16 全量 ~54GB
+    esac
     mkdir -p "$MODEL_ROOT"
     local avail_gb
     avail_gb=$(df -BG "$MODEL_ROOT" | awk 'NR==2{gsub("G","",$4); print $4}')

@@ -191,6 +191,24 @@
   专用，依赖全预装），docker 可用时最省事；注意 quay.io 在国内可达性需实测。
 - **待复验**：真机 `deps` 全量跑通 + `vllm serve` 启动（本轮仍为静态修复）。
 
+## 坑 13：ModelScope 官方 W8A8 仓 ID 勘误（Qwen/Qwen3.8-27B-W8A8 不存在）
+
+- **现象**：真机下载报 `error: [E3020] [404] 获取模型目录树失败，record not found
+  (code=10010205001)`，请求路径 `/api/v1/models/Qwen/Qwen3.8-27B-W8A8/repo/files`。
+- **根因**：**仓 ID 写错了**——Qwen 官方组织下并没有发布 `-W8A8` 量化变体；
+  `Qwen/Qwen3.8-27B`（BF16 全量 ~54GB）存在，而 `Qwen/Qwen3.8-27B-W8A8` 在
+  ModelScope / HF / hf-mirror 上均 404。昇腾 W8A8 权重实际发布在
+  **`labelnet/Qwen3.8-27B-W8A8`**（36.44GB，层级分片 `model-language_model-layers-*.safetensors`
+  + `model_exclude_layers.safetensors` 6.1GB + `llmc_qconfig.yaml`，msmodelslim 量化格式，
+  需 `vllm serve --quantization ascend` 加载）。
+- **教训**：查模型仓存在性不要看网页标题（SPA 路由任何路径都 200），要用**仓 API 探活**：
+  `GET https://modelscope.cn/api/v1/models/<org>/<name>/repo/files?Revision=master&Root=`
+  → 200 = 存在，404 + `record not found` = 不存在。本仓库模型 ID 已在
+  `scripts/deploy_llm_qwen38.sh` 中固定为可用仓，下载失败先探活再换 ID。
+- **同族参考**（本机不适用，列出以免下次误选）：`Eco-Tech/Qwen3.8-27B-w8a8-310p`
+  （310P 专用）、`Eco-Tech/Qwen3.8-27B-w8a8-mxfp8`（MXFP8 非 INT8）。
+- **待复验**：真机下载 + `vllm serve` 启动（本轮仍为静态修复）。
+
 ## 环境速查
 
 - CANN / torch_npu / Python 版本快照见 `docs/ENVIRONMENT-910B.txt`。

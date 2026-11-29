@@ -3,6 +3,33 @@
 > 本仓库由 [minimax-h3-ascend-uncensored](https://gitcode.com/sazhihou/minimax-h3-ascend-uncensored)
 > （视频版）衍生，聚焦 **MiniMax-H3-Image 文生图**在昇腾 910B 上的部署与实测。
 
+### 2026-11-29 续 · 坑 13：ModelScope W8A8 仓 ID 勘误
+
+- 真机下载报 `[E3020] [404] 获取模型目录树失败，record not found`——**仓 ID 写错**：
+  `Qwen/Qwen3.8-27B-W8A8` 在 ModelScope / HF / hf-mirror 全部不存在（Qwen 官方未发 W8A8 变体）
+- 昇腾 W8A8 权重实际在 **`labelnet/Qwen3.8-27B-W8A8`**（36.44GB，层级分片 + llmc_qconfig.yaml，
+  msmodelslim 格式，需 `--quantization ascend`）；已设为脚本默认模型 ID
+- 顺带沉淀**仓存在性探活方法**（不能用网页标题，SPA 恒 200）：
+  `GET https://modelscope.cn/api/v1/models/<org>/<name>/repo/files?Revision=master&Root=`
+- 详见 `docs/踩坑记录-image.md` 坑 13
+
+### 2026-11-29 续 · 改走官方 Docker 镜像（A3）
+
+- **新增 `scripts/deploy_llm_docker.sh`**：用昇腾官方镜像跑 LLM 服务，绕开 aarch64 上的
+  PyPI 依赖地狱（坑 11/12）：
+  - 镜像默认 `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3`（Atlas A3=910C，依赖全预装）；
+    可选 `v0.30.0-a3`（稳定版，与仓库其余文档 pin 一致）、`qwen3.8-a3`（Qwen3.8 专用）、
+    `*-a3-openeuler`（openEuler 基底）
+  - `pull` 直连 quay 失败时自动回退代理镜像 `m.daocloud.io/quay.ascend/vllm-ascend.<版本>`
+  - `run` 按 `/dev/davinci*` 实际数量动态挂设备（davinci_manager / devmm_svm / hisi_hdc
+    一并挂上），模型目录与 runtime 以卷挂进容器（`/workspace/models`），`--nethost` 暴露端口
+  - `logs` / `status` / `stop` 子命令；token 逻辑与宿主 venv 路径共用同一份
+    `runtime/llm-api-key.txt`（600），两套部署方式切换不用重发 token
+  - 权重仍建议在**宿主**用 modelscope SDK 下载（容器内下载无断点续传不便），再卷挂进容器
+- README 的 LLM 章节改为「Docker 推荐 + 宿主 venv 备选」双路径，中英文同步
+- ⚠️ 未真机验证：镜像拉取（quay 国内可达性）、容器内 `--quantization ascend` 加载、
+  TP=2 显存分配均待真机确认；`QUANT=none` 为量化报错兜底
+
 ## 2026-11-29 · 修复 LLM 部署 aarch64 依赖编译失败（坑 11 / 坑 12）
 
 - 真机反馈：`deps` 阶段 `pip install vllm==0.30.0` 报 `Failed building wheel for
@@ -44,7 +71,8 @@
   - 版本口径对齐 vllm-ascend 官方 Installation 文档 CANN 9.0.0 的验证组合：
     **vllm 0.30.0 + vllm-ascend 0.30.0 + torch/torch_npu 2.10.0 + NNAL 9.0.0**（Python 3.10~3.12）；
     与镜像 `cann_9_0_0-py3.11-a3-arm` 匹配，禁止手动混搭版本
-  - 默认模型 `Qwen/Qwen3.8-27B-W8A8`（~28GB，ModelScope 源断点续传；910C 2×64GB TP=2 有公开
+  - 默认模型 `labelnet/Qwen3.8-27B-W8A8`（~36.4GB，ModelScope 源断点续传；昇腾 msmodelslim W8A8 层级分片格式，
+    需 `--quantization ascend`；910C 2×64GB TP=2 有公开
     实测先例）；`LLM_MODEL_ID=Qwen/Qwen3.8-27B` 可切 BF16 全量（~54GB）
   - **独立 venv `runtime/venv-llm`**：不触碰系统 torch/torch_npu，与 ComfyUI venv（venv045）
     完全隔离，两服务可并存（NPU 显存不能同时满载，需错峰或下调 utilization）
