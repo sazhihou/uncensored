@@ -3,6 +3,17 @@
 > 本仓库由 [minimax-h3-ascend-uncensored](https://gitcode.com/sazhihou/minimax-h3-ascend-uncensored)
 > （视频版）衍生，聚焦 **MiniMax-H3-Image 文生图**在昇腾 910B 上的部署与实测。
 
+## 2026-12-08 · 下载量口径同步（bf16 切换残留清理）
+
+- bf16 切换（2026-11-17）已把 image 档下载量 46GB→**约 66GB**（DiT bf16 40.23GB + 官方 TE
+  25.28GB + VAE 1.09GB），但部署横幅与多处脚本注释残留旧数字，新主机按旧数字预留磁盘会
+  偏小（全家桶实际约 **128GB** 而非 108GB）。本次全量同步，脚本逻辑零改动：
+  - README（中英文）：磁盘前提 ≥150GB→**≥180GB**；image 46GB→66GB；合计 108GB→128GB；
+    并行下载预期 45 分钟→55 分钟；首次加载权重 45GB→66GB（bf16 口径）；仅文生图 20→30 分钟
+  - `setup.sh` 下载提示、`download_models_image.sh` 头注释（all 108GB / image 46GB）、
+    `test_t2i.sh` 超时提示（45GB→66GB）同步
+- 改动脚本 `bash -n` 静态校验通过；真机行为无变化，无需复验
+
 ### 2026-11-29 续 · 坑 13：ModelScope W8A8 仓 ID 勘误
 
 - 真机下载报 `[E3020] [404] 获取模型目录树失败，record not found`——**仓 ID 写错**：

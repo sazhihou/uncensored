@@ -64,9 +64,9 @@ NVIDIA 路线——本仓库把这套东西搬上昇腾：
 | CANN / torch_npu | CANNLab 镜像自带（`docs/ENVIRONMENT-910B.txt` 有版本快照） |
 | ComfyUI | v0.45.4（统一单服务；出图链路在 0.45.4 真机实测通过，统一部署口径变更后待复验） |
 | 模型 | Comfy-Org/MiniMax-H3-Image 官方重打包版（convrot INT8） |
-| 首次加载 | DiT 19.5GB + TE 25.3GB ≈ 45GB 权重 |
+| 首次加载 | DiT 40.2GB（bf16）+ TE 25.3GB ≈ 66GB 权重 |
 | 出图速度 | 6 步采样，2048×1152 秒级出片（首次运行含权重加载，之后热机更快） |
-| 下载 | hf-mirror 直连，实测 ~20MB/s，46GB 约 40 分钟 |
+| 下载 | hf-mirror 直连，实测 ~20MB/s（分片并行 ~40MB/s），66GB 约 30~55 分钟 |
 
 ## 全新主机部署（三步）
 
@@ -79,7 +79,7 @@ CANNLab / 昇腾官方镜像一般开箱即满足；自备主机先跑一遍下�
 | 硬件 | 昇腾 NPU（910B 实测；910B3 / 910C 理论可行，未验证） | `ls /dev/davinci*` 能看到设备 |
 | CANN | ascend-toolkit 已安装（含 `set_env.sh`） | `ls /usr/local/Ascend/ascend-toolkit/set_env.sh ~/Ascend/ascend-toolkit/set_env.sh` 二者有其一 |
 | torch / torch_npu | **系统** Python 已装且与 CANN 版本匹配（脚本全程不动它们） | `python3 -c "import torch, torch_npu"` 无报错 |
-| 磁盘 | 模型下载：文生图 46GB，含图生视频全家桶约 108GB；建议 ≥150GB 空闲 | `df -h /mnt/workspace` |
+| 磁盘 | 模型下载：文生图 66GB，含图生视频全家桶约 128GB；建议 ≥180GB 空闲 | `df -h /mnt/workspace` |
 | 工具 | git / curl / python3 ≥ 3.10 | `git --version && curl --version && python3 -V` |
 
 > CANN 与 torch_npu 的安装不在本仓库范围内，参考华为 Ascend 官方
@@ -90,12 +90,12 @@ CANNLab / 昇腾官方镜像一般开箱即满足；自备主机先跑一遍下�
 ### 三步部署
 
 > **⚠️ 下载量提醒（开跑前必读）**
-> 第 ② 步合计下载约 **108GB**（文生图 46GB + 图生视频 62GB）：
-> - **耗时预期**：默认用**分片并行下载器**（视频版同款引擎，32 连接/文件 × 2 文件并行）实测聚合 **~40MB/s，全家桶约 45 分钟**；环境缺 python3/requests 时自动回退单连接 curl（~20MB/s，约 1.5~2 小时）
+> 第 ② 步合计下载约 **128GB**（文生图 66GB + 图生视频 62GB）：
+> - **耗时预期**：默认用**分片并行下载器**（视频版同款引擎，32 连接/文件 × 2 文件并行）实测聚合 **~40MB/s，全家桶约 55 分钟**；环境缺 python3/requests 时自动回退单连接 curl（~20MB/s，约 1.5~2 小时）
 > - **高峰期可能 429 限流**：稍等重跑即可，**断点续传**不会从头再来
-> - **先确认磁盘**：`df -h /mnt/workspace` 余量 ≥ 150GB（脚本启动时也会自动检查并警告）
+> - **先确认磁盘**：`df -h /mnt/workspace` 余量 ≥ 180GB（脚本启动时也会自动检查并警告）
 > - **建议放 `tmux`/`screen` 里跑**：SSH 断线、合盖都不中断
-> - **只想先出图？** 跳过 `download_models_image.sh video` 那条命令，46GB 约 20 分钟即可开跑文生图；视频模型随时补下
+> - **只想先出图？** 跳过 `download_models_image.sh video` 那条命令，66GB 约 30 分钟即可开跑文生图；视频模型随时补下
 > - 并发可调：`MAX_CONN=48`（每文件连接数）/ `FILES_PARALLEL=3`（并行文件数）
 
 ```bash
@@ -104,7 +104,7 @@ git clone https://github.com/gwqwy/minimax-h3-image-ascend-uncensored.git
 cd minimax-h3-image-ascend-uncensored
 
 # ② 一键部署 + 下载模型（断点续传）
-#    部署：ComfyUI 直拉 v0.45.4 + 独立 venv + 兼容性补丁 + 文生图三件套（46GB）
+#    部署：ComfyUI 直拉 v0.45.4 + 独立 venv + 兼容性补丁 + 文生图三件套（66GB）
 bash setup.sh                    # 模型已就位时: bash setup.sh --skip-models
 #    图生视频模型（Comfy-Org/MiniMax-H3 全家桶 62GB：fl2va 完整版/ref2va + 视频/音频 VAE）
 bash scripts/download_models_image.sh video
@@ -138,7 +138,7 @@ bash scripts/test_t2i.sh
 > 与文生图共用同一份，第 ② 步 `setup.sh` 已先就位）；
 > ⚠️ 视频链路在 v0.45.4 下**未验证**，模型先行就位，更多可选档位见[模型清单](#模型清单)。
 >
-> 首次出图前要加载约 45GB 权重，耐心等 `test_t2i.sh` 轮询（约 15 分钟上限）；
+> 首次出图前要加载约 66GB 权重，耐心等 `test_t2i.sh` 轮询（约 15 分钟上限）；
 > 之后热机秒级出片。下载或出图报错先看 [docs/踩坑记录-image.md](docs/踩坑记录-image.md)。
 
 ## 从 0.32 双服务升级（迁移说明）
@@ -203,10 +203,10 @@ rm -rf /mnt/workspace/ComfyUI-045   # 若存在（旧 worktree 副本）
 [hf-mirror.com](https://hf-mirror.com) 国内直连。下载档位：
 
 ```bash
-bash scripts/download_models_image.sh image     # 只文生图（46GB，setup.sh 默认档）
+bash scripts/download_models_image.sh image     # 只文生图（66GB，setup.sh 默认档）
 bash scripts/download_models_image.sh video     # 只图生视频（62GB，默认完整版 fl2va）
 LOWVRAM=1 bash scripts/download_models_image.sh video    # 视频段低配档：pruned fl2va 21GB 替代完整版
-bash scripts/download_models_image.sh           # 全部（约 108GB）
+bash scripts/download_models_image.sh           # 全部（约 128GB）
 WITH_LORA=1 bash scripts/download_models_image.sh video      # 视频段 + Turbo 加速 LoRA（+5.5GB）
 WITH_HERETIC_TE=1 bash scripts/download_models_image.sh all  # 额外无审查 heretic TE（+26.4GB）
 ```
@@ -540,14 +540,14 @@ both text-to-image (verified) and video models (download supported, pipeline on 
 Three steps:
 
 Prerequisites: an Ascend NPU host (910B tested) with CANN toolkit plus a system-wide
-torch/torch_npu matching it (the scripts never touch torch), ≥100GB free disk, git/curl/python≥3.10.
+torch/torch_npu matching it (the scripts never touch torch), ≥180GB free disk, git/curl/python≥3.10.
 See the Chinese "全新主机部署" section above for one-line self-checks and the full walkthrough.
 
 ```bash
 git clone https://github.com/gwqwy/minimax-h3-image-ascend-uncensored.git
 cd minimax-h3-image-ascend-uncensored
 
-bash setup.sh                               # deploy + t2i weights (46GB): clones ComfyUI v0.45.4
+bash setup.sh                               # deploy + t2i weights (66GB): clones ComfyUI v0.45.4
                                             # directly (--branch tag clone), builds a venv that reuses the
                                             # system torch_npu, patches comfy/ops.py
 bash scripts/download_models_image.sh video # i2v models (62GB): fl2va/ref2va + video/audio VAEs
@@ -558,12 +558,12 @@ bash scripts/start_comfyui.sh               # single service on port 8188
 bash scripts/test_t2i.sh                    # one-shot text-to-image smoke test
 ```
 
-Heads-up: the two download commands fetch ~108GB total (46GB t2i + 62GB i2v). The default
+Heads-up: the two download commands fetch ~128GB total (66GB t2i + 62GB i2v). The default
 downloader is a sharded parallel engine (ported from the video repo, 32 connections/file ×
-2 files) measuring **~40MB/s aggregate — full bundle in ~45min**; without python3+requests it
+2 files) measuring **~40MB/s aggregate — full bundle in ~55min**; without python3+requests it
 falls back to single-connection curl (~20MB/s, 1.5–2h). Run inside `tmux`/`screen`; on 429
 rate-limit pauses just re-run (resumable). T2I-only? Skip the `video` line and you're up in
-~20min. Tunables: `MAX_CONN`, `FILES_PARALLEL`. The script prints a per-run summary
+~30min. Tunables: `MAX_CONN`, `FILES_PARALLEL`. The script prints a per-run summary
 (scope, total GB, free-disk check) at startup.
 
 All downloads are resumable; other scopes: `download_models_image.sh image|video|all`.

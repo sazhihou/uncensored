@@ -89,5 +89,5 @@ else:
     ERROR*|done-noimage*) exit 1 ;;
   esac
 done
-echo "TIMEOUT（首次运行需加载约 45GB 权重，可重跑本脚本；报 ERROR 请把输出贴到 issue）"
+echo "TIMEOUT（首次运行需加载约 66GB 权重，可重跑本脚本；报 ERROR 请把输出贴到 issue）"
 exit 1

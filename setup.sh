@@ -14,7 +14,7 @@ echo "①/② 升级/部署 ComfyUI v0.45.4 统一服务（备份本地改动 + 
 bash "$REPO_DIR/scripts/setup_image.sh"
 
 if [ "${1:-}" != "--skip-models" ]; then
-  echo "②/② 下载 H3-Image 文生图模型三件套（约 46GB，断点续传；视频模型另用 video/all 档）"
+  echo "②/② 下载 H3-Image 文生图模型三件套（约 66GB，断点续传；视频模型另用 video/all 档）"
   bash "$REPO_DIR/scripts/download_models_image.sh" image
 else
   echo "②/② 跳过模型下载（--skip-models）"

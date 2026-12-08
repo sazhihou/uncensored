@@ -8,8 +8,8 @@
 # 自动回退单连接 curl（~20MB/s）。两条路径都支持断点续传。
 #
 # 用法:
-#   bash scripts/download_models_image.sh          # 全部（文生图 + 图生视频，约 108 GB）
-#   bash scripts/download_models_image.sh image    # 只下文生图（46 GB）
+#   bash scripts/download_models_image.sh          # 全部（文生图 + 图生视频，约 128 GB）
+#   bash scripts/download_models_image.sh image    # 只下文生图（66 GB）
 #   bash scripts/download_models_image.sh video    # 只下图生视频（完整版 fl2va 34GB，约 62 GB）
 #   LOWVRAM=1 bash scripts/download_models_image.sh video      # 视频段低配档：pruned 21GB 替代完整版
 #   WITH_LORA=1 bash scripts/download_models_image.sh video    # 视频段 + Turbo 加速 LoRA（+5.5GB）
